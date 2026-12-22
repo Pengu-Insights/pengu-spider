@@ -1,0 +1,36 @@
+{
+  "name": "pengu-spider",
+  "productName": "Pengu Spider",
+  "version": "1.0.0",
+  "description": "SEO crawler for your desktop and for AI agents. Runs on your computer, no account, no tracking.",
+  "license": "MIT",
+  "author": "Pengu Insights",
+  "homepage": "https://github.com/Pengu-Insights/pengu-spider",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pengu-Insights/pengu-spider.git"
+  },
+  "bugs": "https://github.com/Pengu-Insights/pengu-spider/issues",
+  "private": true,
+  "type": "module",
+  "main": "dist/desktop/main.js",
+  "bin": {
+    "pengu-spider": "cli.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc -p tsconfig.json",
+    "test": "node test/run.ts",
+    "start": "npm run build && electron .",
+    "package": "npm run build && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.1.2"
+  }
+}

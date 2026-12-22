@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Pengu Spider</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/icon.png" width="24" height="24" alt=""><span>Pengu Spider</span></div>
+  <form id="crawlform">
+    <input id="url" type="text" inputmode="url" placeholder="https://example.com" spellcheck="false" autocomplete="off" data-i="aria-label:startUrl">
+    <label class="inline"><span data-i="text:maxUrls"></span><input id="max" type="number" min="1" max="50000" value="500"></label>
+    <button type="button" id="optbtn" aria-expanded="false" aria-controls="options" data-i="text:options"></button>
+    <button id="start" class="primary" data-i="text:crawl"></button>
+    <button type="button" id="stop" hidden data-i="text:stop"></button>
+  </form>
+  <div id="status" role="status"></div>
+  <select id="crawls" data-i="aria-label:savedCrawls"></select>
+  <button type="button" id="delete" class="quiet" data-i="text:del;title:delTitle"></button>
+  <button type="button" id="agentbtn" data-i="text:connect"></button>
+  <select id="lang" aria-label="Language / Idioma"><option value="en">EN</option><option value="es">ES</option></select>
+</header>
+<section id="options" hidden>
+  <label><input type="checkbox" id="o-render"><span data-i="text:oRender"></span></label>
+  <label><input type="checkbox" id="o-sitemaps"><span data-i="text:oSitemaps"></span></label>
+  <label><input type="checkbox" id="o-subdomains"><span data-i="text:oSubdomains"></span></label>
+  <label><input type="checkbox" id="o-external" checked><span data-i="text:oExternal"></span></label>
+  <label><input type="checkbox" id="o-markdown"><span data-i="text:oMarkdown"></span></label>
+  <label><input type="checkbox" id="o-robots" checked><span data-i="text:oRobots"></span></label>
+  <label class="inline"><span data-i="text:oConcurrency"></span><input id="o-concurrency" type="number" min="1" max="20" value="5"></label>
+</section>
+<main>
+  <nav id="tabs" role="tablist"></nav>
+  <div id="toolbar">
+    <select id="filter" data-i="aria-label:filter"></select>
+    <input id="search" type="search" data-i="placeholder:searchUrl;aria-label:searchUrl">
+    <span id="count"></span>
+    <span class="grow"></span>
+    <div id="pager"><button type="button" id="prev" data-i="aria-label:prev">‹</button><span id="page"></span><button type="button" id="next" data-i="aria-label:next">›</button></div>
+    <select id="export" data-i="aria-label:export"></select>
+  </div>
+  <div id="tablewrap" tabindex="-1"></div>
+  <div id="resize" role="separator" aria-orientation="horizontal"></div>
+  <section id="detail">
+    <div id="dtabs">
+      <button type="button" data-d="details" class="on" data-i="text:details"></button>
+      <button type="button" data-d="in">Inlinks</button>
+      <button type="button" data-d="out">Outlinks</button>
+      <button type="button" data-d="filters" data-i="text:findings"></button>
+      <button type="button" data-d="headers" data-i="text:headers"></button>
+      <button type="button" data-d="serp" data-i="text:snippet"></button>
+      <span class="u" id="durl"></span>
+    </div>
+    <div id="dbody"></div>
+  </section>
+  <aside>
+    <div id="stabs"><button type="button" data-s="issues" class="on" data-i="text:issues"></button><button type="button" data-s="overview" data-i="text:overview"></button><button type="button" data-s="ai" data-i="text:ai"></button></div>
+    <div id="side"></div>
+  </aside>
+</main>
+<dialog id="agent"><form method="dialog"><h2 data-i="text:connect"></h2><div id="agentbody"></div><div class="row"><button class="primary" data-i="text:close"></button></div></form></dialog>
+<dialog id="confirm"><form method="dialog"><p id="confirmtext"></p><div class="row"><button value="no" data-i="text:cancel"></button><button value="yes" class="primary" data-i="text:del"></button></div></form></dialog>
+<div id="toast" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

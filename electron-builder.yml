@@ -1,0 +1,30 @@
+appId: io.penguinsights.spider
+productName: Pengu Spider
+copyright: Copyright (c) 2026 Pengu Insights
+directories: { output: out, buildResources: assets }
+files: ["dist/**/*", "ui/**/*", "assets/icon-64.png", "desktop/preload.cjs", "package.json", "!node_modules"]
+asar: true
+npmRebuild: false
+icon: assets/icon.png
+electronLanguages: [en-US, es, es-419, en, es_419]
+electronFuses:
+  runAsNode: true # an MCP client starts the app this way (see README, "Without the window open")
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+win:
+  target: [{ target: nsis, arch: [x64] }, { target: zip, arch: [x64] }]
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  artifactName: Pengu-Spider-Setup-${version}.${ext}
+mac:
+  target: [{ target: dmg, arch: [arm64, x64] }]
+  category: public.app-category.developer-tools
+  identity: "-"
+  hardenedRuntime: false
+linux:
+  target: [{ target: AppImage, arch: [x64] }]
+  category: Development
+artifactName: Pengu-Spider-${version}-${os}-${arch}.${ext}

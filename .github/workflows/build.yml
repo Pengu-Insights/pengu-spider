@@ -1,0 +1,67 @@
+name: Build
+
+# Checks and tests every change on the three systems. A tag such as v1.0.0 also publishes the release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            out/*.exe
+            out/*.zip
+            out/*.dmg
+            out/*.AppImage
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: files/*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Windows:** `Pengu-Spider-Setup-….exe` installs it; the `.zip` runs without installing. **macOS:** `arm64.dmg` for Apple silicon, `x64.dmg` for Intel. **Linux:** `.AppImage`.
+
+          The apps are not signed, so the system warns the first time. Windows: *More info*, then *Run anyway*. macOS: open it once, then *System Settings, Privacy & Security, Open Anyway*. The [README](https://github.com/Pengu-Insights/pengu-spider#install) has the steps in English and Spanish.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pengu Spider ${GITHUB_REF_NAME#v}" --notes-file notes.md
