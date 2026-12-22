@@ -11,7 +11,8 @@
  * Browser lookup: PENGU_CHROME, then Chrome, Edge, and a Chromium left by Playwright in its cache.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RenderRequest, RenderResult } from "../core/render.ts";
@@ -115,12 +116,22 @@ class Cdp {
   }
 }
 
+/** A page can keep the browser from ever answering (an endless loop in its script), so no command waits without a limit. */
+function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), Math.max(0, ms)); })]).finally(() => clearTimeout(timer));
+}
+
 export interface Renderer {
   render: (req: RenderRequest) => Promise<RenderResult>;
   close: () => Promise<void>;
   /** Path of the browser in use, or null before the first render. */
   browser: () => string | null;
 }
+
+/** Browsers still closing. Answers do not wait for them (it can take ten seconds); a process about to end does. */
+const closing = new Set<Promise<void>>();
+export async function browsersClosed(): Promise<void> { await Promise.all(closing); }
 
 /** One headless browser shared by a crawl; at most `concurrency` tabs at once. */
 export function createRenderer(opts: { concurrency?: number; executable?: string } = {}): Renderer {
@@ -165,19 +176,23 @@ export function createRenderer(opts: { concurrency?: number; executable?: string
   let exePath: string | null = null;
 
   const render = async (req: RenderRequest): Promise<RenderResult> => {
-    const t0 = Date.now();
+    let t0 = Date.now();
     const result: RenderResult = { html: "", error: null, navigatedTo: null, timeMs: 0, errors: [], warnings: [], blocked: [], failed: [], requests: 0, issues: [] };
     await acquire();
     let b: Awaited<ReturnType<typeof start>>;
     try { b = await start(); } catch (e) { release(); result.error = (e as Error).message; result.timeMs = Date.now() - t0; return result; }
     exePath = b.exe;
+    // The page's time starts here: waiting for a free tab is not the page being slow.
+    t0 = Date.now();
+    const hardLimit = req.timeoutMs + req.waitMs + 5000;
+    const stuck = `The page did not answer within ${Math.round(hardLimit / 1000)} s`;
     const { cdp } = b;
     let targetId = "";
     const off: (() => void)[] = [];
     try {
-      ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId: b.context }));
-      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-      const s = (method: string, params: Record<string, unknown> = {}) => cdp.send(method, params, sessionId);
+      ({ targetId } = await within(cdp.send("Target.createTarget", { url: "about:blank", browserContextId: b.context }), hardLimit, stuck));
+      const { sessionId } = await within(cdp.send("Target.attachToTarget", { targetId, flatten: true }), hardLimit, stuck);
+      const s = (method: string, params: Record<string, unknown> = {}) => within(cdp.send(method, params, sessionId), t0 + hardLimit - Date.now(), stuck);
       const mine = (h: Handler): Handler => (p, sid) => { if (sid === sessionId) h(p); };
 
       let servedMain = false;
@@ -194,7 +209,9 @@ export function createRenderer(opts: { concurrency?: number; executable?: string
           if (!servedMain && p.resourceType === "Document" && sameDoc(url, req.url)) {
             servedMain = true;
             const headers = req.headers.filter(([n]) => !/^(content-encoding|content-length|transfer-encoding|connection|keep-alive)$/i.test(n)).map(([name, value]) => ({ name, value }));
-            await s("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: req.status || 200, responseHeaders: headers, body: Buffer.from(req.body).toString("base64") });
+            const serve = (responseHeaders: typeof headers) => s("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: req.status || 200, responseHeaders, body: Buffer.from(req.body).toString("base64") });
+            // A header the browser does not accept must not lose the page.
+            await serve(headers).catch(() => serve(headers.filter((h) => /^content-(type|security-policy)$/i.test(h.name))));
             return;
           }
           // The page navigating away by itself: note the target and stop there (the crawler requests it as a link).
@@ -218,7 +235,10 @@ export function createRenderer(opts: { concurrency?: number; executable?: string
             return;
           }
           await s("Fetch.continueRequest", { requestId: p.requestId });
-        } catch { /* the tab may be closing */ }
+        } catch {
+          // Refused by the browser (a header it does not accept, for example) or the tab is closing. A request left paused would hold the page.
+          s("Fetch.failRequest", { requestId: p.requestId, errorReason: "Failed" }).catch(() => undefined);
+        }
       })));
       off.push(cdp.on("Network.requestWillBeSent", mine((p) => {
         if (p.request?.url?.startsWith("data:")) return;
@@ -298,24 +318,29 @@ export function createRenderer(opts: { concurrency?: number; executable?: string
       result.error = (e as Error).message;
     } finally {
       for (const f of off) f();
-      if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
+      if (targetId) await within(cdp.send("Target.closeTarget", { targetId }), 3000, stuck).catch(() => undefined);
       release();
       result.timeMs = Date.now() - t0;
     }
     return result;
   };
 
-  const close = async () => {
+  const shut = async () => {
     if (!starting) return;
     const b = await starting.catch(() => null);
     starting = null;
     if (!b) return;
-    await b.cdp.send("Browser.close").catch(() => undefined);
-    await new Promise<void>((r) => { if (b.proc.exitCode !== null) r(); else { b.proc.once("exit", () => r()); setTimeout(() => { b.proc.kill(); r(); }, 3000).unref(); } });
-    // The browser can hold the profile folder for a moment after exiting.
-    for (let i = 0; i < 5; i++) {
-      try { rmSync(b.dir, { recursive: true, force: true }); break; } catch { await sleep(300); }
-    }
+    const exited = new Promise<void>((r) => { if (b.proc.exitCode !== null || b.proc.signalCode !== null) r(); else b.proc.once("exit", () => r()); });
+    await within(b.cdp.send("Browser.close"), 2000, "").catch(() => undefined);
+    await within(exited, 3000, "").catch(() => { b.proc.kill(); return within(exited, 5000, "").catch(() => undefined); });
+    // The browser's other processes can hold the profile folder for a moment after it exits.
+    await rm(b.dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }).catch(() => undefined);
+  };
+
+  const close = () => {
+    const p: Promise<void> = shut().finally(() => { closing.delete(p); });
+    closing.add(p);
+    return p;
   };
 
   return { render, close, browser: () => exePath };

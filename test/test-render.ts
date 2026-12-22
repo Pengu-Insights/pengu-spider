@@ -7,7 +7,7 @@ import { analyze } from "../core/analyze.ts";
 import { makeCtx, runFilters } from "../core/filters.ts";
 import { htmlToMarkdown } from "../core/markdown.ts";
 import { nodeFetcher } from "../node/fetch-node.ts";
-import { createRenderer, findBrowser } from "../node/render.ts";
+import { createRenderer, findBrowser, browsersClosed } from "../node/render.ts";
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`); if (!ok) failed++; };
@@ -80,6 +80,23 @@ check("static page clean", !res.filter((f) => f.tab === "JavaScript").some((f) =
 check("Markdown comes from the rendered page", (rec("/js-shell").markdown ?? "").includes("# App"), JSON.stringify(rec("/js-shell").markdown?.slice(0, 60)));
 check("Markdown of the same page as served is empty", htmlToMarkdown(pages["/js-shell"], `${base}/js-shell`).markdown === "");
 check("no rendering failures", inFilter("JavaScript: Rendering Failed").length === 0);
+
+/* Pages that keep the browser busy or answer oddly must not hold a crawl, and waiting for a tab is not page time. */
+{
+  const r = createRenderer({ concurrency: 1 }), body = (b: string) => new TextEncoder().encode(doc("T", b));
+  const req = { status: 200, headers: [["content-type", "text/html; charset=utf-8"]] as [string, string][], userAgent: "x", timeoutMs: 3000, waitMs: 600, blocked: async () => null };
+  const busy = (ms: number) => `<p>x</p><script>const s=Date.now();while(Date.now()-s<${ms});</script>`;
+  const queued = await Promise.all([1, 2, 3, 4, 5].map((i) => r.render({ ...req, url: `http://example.test/${i}`, body: body(busy(900)) })));
+  check("waiting for a free tab is not page time", queued.every((x) => !x.error && !x.warnings.length && x.timeMs < 3000), queued.map((x) => x.timeMs).join(" "));
+  const odd = await r.render({ ...req, headers: [...req.headers, ["bad name", "a\nb"]], url: "http://example.test/odd", body: body("<p>kept</p>") });
+  check("a header the browser refuses does not lose the page", !odd.error && odd.html.includes("kept"), String(odd.error));
+  const t0 = Date.now(), loop = await r.render({ ...req, url: "http://example.test/loop", body: body("<script>setTimeout(()=>{for(;;);},200)</script>") });
+  check("an endless loop in a page ends as an error", !!loop.error && Date.now() - t0 < 15_000, `${loop.error}, ${Date.now() - t0} ms`);
+  const after = await r.render({ ...req, url: "http://example.test/after", body: body("<p>next</p>") });
+  check("the next page renders after it", after.html.includes("next"), String(after.error));
+  void r.close();
+  await browsersClosed();
+}
 
 console.log(failed ? `\n${failed} FAILED` : "\nall passed");
 process.exit(failed ? 1 : 0);

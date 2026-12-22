@@ -40,7 +40,7 @@ Crawls are kept in the desktop app's data folder; set PENGU_SPIDER_HOME to use a
       --render                Render pages with JavaScript in headless Chrome/Edge (JavaScript tab)
       --render-wait MS        Wait for the network to go quiet after load, at most MS (default 5000)
       --fail-on RULES         Quality gate, e.g. "Issue:High,Warning:High": exit code 10 when any issue matches
-      --no-wait               Return the crawl id at once
+      --no-wait               Print the crawl id at once; the command ends when the crawl does
   status [id]                 Progress of a crawl
   list                        Stored crawls
   overview [id]               Crawl overview
@@ -126,9 +126,17 @@ async function main(): Promise<unknown> {
   }
 }
 
+/** The answer is out. A crawl still running (--no-wait) has to end and be saved, and a browser has to close, before the process does. */
+async function finish(): Promise<void> {
+  const { runningIds, waitFor } = await import("./node/service.ts");
+  const { browsersClosed } = await import("./node/render.ts");
+  await Promise.all(runningIds().map((id) => waitFor(id, 24 * 3600_000)));
+  await browsersClosed();
+}
+
 main().then((out) => {
   if (out !== undefined) {
-    process.stdout.write(JSON.stringify(out, null, process.stdout.isTTY || opt.pretty ? 2 : 0) + "\n", () => process.exit(process.exitCode ?? 0));
+    process.stdout.write(JSON.stringify(out, null, process.stdout.isTTY || opt.pretty ? 2 : 0) + "\n", () => { void finish().finally(() => process.exit(process.exitCode ?? 0)); });
   }
 }).catch((e) => {
   process.stdout.write(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) + "\n");

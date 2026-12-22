@@ -1,7 +1,7 @@
 {
   "name": "pengu-spider",
   "productName": "Pengu Spider",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "SEO crawler for your desktop and for AI agents. Runs on your computer, no account, no tracking.",
   "license": "MIT",
   "author": "Pengu Insights",

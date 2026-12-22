@@ -11,6 +11,8 @@ process.env.PENGU_SPIDER_HOME = mkdtempSync(join(tmpdir(), "pengu-spider-"));
 const HOME = process.env.PENGU_SPIDER_HOME;
 const { startServer } = await import("../node/server.ts");
 const { VERSION } = await import("../node/mcp.ts");
+const { startCrawl, status, runningIds, listCrawls, waitFor, deleteCrawl } = await import("../node/service.ts");
+const { findBrowser } = await import("../node/render.ts");
 const { TOOLS } = await import("../node/tools.ts");
 const { FILTERS } = await import("../core/filters.ts");
 const { DEFAULT_CONFIG } = await import("../core/crawler.ts");
@@ -89,6 +91,32 @@ const stdio = await new Promise<J[]>((resolve) => {
   p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_crawls", arguments: {} } })}\n`);
 });
 check("MCP over stdio sees the same crawls", stdio.some((m) => m.result?.structuredContent?.crawls?.some((c: J) => c.id === id)));
+
+/* crawl --no-wait answers with the id at once and still leaves the finished crawl on disk. */
+const quick = await new Promise<{ id: string; saved: boolean }>((resolve) => {
+  const p = spawn(process.execPath, ["cli.ts", "crawl", "http://127.0.0.1:8931/", "--max", "20", "--no-wait", "--no-site-checks"], { stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; });
+  p.on("close", () => { const qid = String((JSON.parse(out) as J).crawl_id); resolve({ id: qid, saved: existsSync(join(HOME, "crawls", `${qid}.json`)) }); });
+});
+check("crawl --no-wait is saved when the command ends", quick.saved, quick.id);
+if (quick.saved) deleteCrawl(quick.id);
+
+/* The browser takes seconds to close after the last page: the crawl has to stay reachable, and count as running, until it is on disk. */
+if (findBrowser()) {
+  const rid = startCrawl({ startUrl: "http://127.0.0.1:8931/", maxUrls: 6, render: "javascript", siteChecks: false });
+  const file = join(HOME, "crawls", `${rid}.json`), seen = new Set<string>();
+  let state = "", gaps = 0;
+  for (const end = Date.now() + 60_000; Date.now() < end && state !== "finished" && state !== "failed";) {
+    try { state = status(rid).state; } catch { state = "unknown"; }
+    seen.add(state);
+    if (state === "unknown" || (!existsSync(file) && !runningIds().includes(rid)) || !listCrawls().some((c) => c.id === rid)) gaps++;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  check("a rendered crawl is never out of reach between its end and the file", gaps === 0 && state === "finished", `${[...seen].join(" > ")}, ${gaps} gaps`);
+  await waitFor(rid, 20_000);
+  deleteCrawl(rid);
+} else console.log("SKIP  rendered crawl: no Chrome, Edge or Chromium on this machine");
 
 check("delete_crawl removes it", (await api("delete_crawl", { crawl_id: id })).deleted && (await api("list_crawls")).crawls.length === 0);
 const pkg = JSON.parse(text("package.json")) as J;

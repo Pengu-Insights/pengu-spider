@@ -4,9 +4,10 @@
  */
 import { createInterface } from "node:readline";
 import { TOOLS, TOOL_MAP } from "./tools.ts";
+import { stopAll } from "./service.ts";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
-export const VERSION = "1.0.0";
+export const VERSION = "1.0.1";
 const INSTRUCTIONS = [
   "Pengu Spider is a local SEO crawler running on this machine; it needs no account and costs nothing.",
   "Typical flow: crawl_site (waits and returns an overview) -> get_issues -> query_urls with a filter id -> get_url for one page.",
@@ -90,6 +91,6 @@ export function startMcp(): void {
     try { msg = JSON.parse(s); } catch { send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }); return; }
     for (const m of Array.isArray(msg) ? msg : [msg]) void handle(m);
   });
-  rl.on("close", () => process.exit(0));
+  rl.on("close", () => { void stopAll(5000).finally(() => process.exit(0)); });
   process.stderr.write(`pengu-spider MCP ${VERSION} ready (stdio)\n`);
 }

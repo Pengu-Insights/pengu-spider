@@ -10,7 +10,7 @@ import { Crawler, type CrawlConfig, type CrawlResult } from "../core/crawler.ts"
 import { nodeFetcher } from "./fetch-node.ts";
 import { checkTls } from "./tls.ts";
 import { checkDns } from "./dns.ts";
-import { createRenderer, findBrowser } from "./render.ts";
+import { createRenderer, findBrowser, browsersClosed } from "./render.ts";
 import { load, type Loaded } from "../core/report.ts";
 import { internalCsv, externalCsv, linksCsv, toCsv, INTERNAL_COLUMNS, internalRow } from "../core/export.ts";
 import { issues } from "../core/filters.ts";
@@ -31,6 +31,8 @@ interface Running {
   crawler: Crawler;
   promise: Promise<CrawlResult>;
   error: string | null;
+  /** On disk. Until then reports read the crawl from memory. */
+  saved: boolean;
 }
 
 const running = new Map<string, Running>();
@@ -52,16 +54,19 @@ export function startCrawl(config: Partial<CrawlConfig>): string {
     renderer = createRenderer({ concurrency: Math.min(config.concurrency ?? 5, 4) });
   }
   const crawler = new Crawler(config, nodeFetcher, { tls: (host) => checkTls(host), dns: (host, issuer) => checkDns(host, { issuer }), render: renderer ? (req) => renderer!.render(req) : undefined });
+  // Until it is on disk the crawl counts as running. Nothing waits for the browser to close: that can take ten seconds.
   const run = crawler.run()
-    .then((res) => { if (renderer) res.renderedWith = renderer.browser(); return res; })
-    .finally(() => renderer?.close());
-  const entry: Running = { crawler, promise: run, error: null };
-  running.set(id, entry);
-  entry.promise
     .then((res) => {
+      if (renderer) res.renderedWith = renderer.browser();
       store.save(id, res);
       cache.delete(id);
+      entry.saved = true;
+      return res;
     })
+    .finally(() => { void renderer?.close(); });
+  const entry: Running = { crawler, promise: run, error: null, saved: false };
+  running.set(id, entry);
+  entry.promise
     .catch((e) => { entry.error = e instanceof Error ? e.message : String(e); })
     .finally(() => { setTimeout(() => running.delete(id), 60_000).unref?.(); });
   return id;
@@ -93,19 +98,20 @@ export async function stopAll(timeoutMs = 8000): Promise<void> {
   const ids = runningIds();
   for (const id of ids) stopCrawl(id);
   await Promise.all(ids.map((id) => waitFor(id, timeoutMs)));
+  // Best effort: a browser left behind ends by itself, but its temporary profile would stay.
+  await Promise.race([browsersClosed(), new Promise((r) => setTimeout(r, 3000).unref())]);
 }
 
 export function runningIds(): string[] {
-  return [...running].filter(([, r]) => !r.crawler.result.finishedAt && !r.error).map(([id]) => id);
+  return [...running].filter(([, r]) => !r.saved && !r.error).map(([id]) => id);
 }
 
 export function status(id: string) {
   const r = running.get(id);
-  if (r && !r.crawler.result.finishedAt) {
+  if (r && !r.saved) {
     const p = r.crawler.progress();
     return { id, state: r.error ? "failed" : "running", error: r.error, ...p };
   }
-  if (r?.error) return { id, state: "failed", error: r.error };
   if (store.has(id)) {
     const L = get(id);
     return { id, state: "finished", stoppedReason: L.result.stoppedReason, urls: L.result.records.filter((x) => !x.custom.notCrawled).length, finishedAt: L.result.finishedAt };
@@ -113,15 +119,15 @@ export function status(id: string) {
   throw new Error(`No crawl with id ${id}. Call list_crawls.`);
 }
 
-/** Loads a finished crawl, or a snapshot of a running one. */
 /** A running crawl as reports should see it: URLs still waiting count as not crawled, not as "no response". */
 function partial(result: CrawlResult): CrawlResult {
   return { ...result, records: result.records.map((r) => (r.state === "done" ? r : { ...r, status: 0, statusText: "Not Crawled", custom: { ...r.custom, notCrawled: 1 } })) };
 }
 
+/** Loads a finished crawl, or a snapshot of a running one. */
 export function get(id: string): Loaded {
   const r = running.get(id);
-  if (r && !r.crawler.result.finishedAt) return load(partial(r.crawler.result));
+  if (r && !r.saved) return load(partial(r.crawler.result));
   const c = cache.get(id);
   if (c) return c;
   if (!store.has(id)) throw new Error(`No crawl with id ${id}. Call list_crawls.`);
@@ -139,8 +145,8 @@ export function latest(): string | null {
 export function listCrawls() {
   const out: { id: string; site: string; urls: number; startedAt: string; finishedAt: string | null; stoppedReason: string | null; sizeKb: number; state: string }[] = [];
   for (const [id, r] of running) {
-    if (r.crawler.result.finishedAt) continue;
-    out.push({ id, site: r.crawler.config.startUrl, urls: r.crawler.result.records.length, startedAt: r.crawler.result.startedAt, finishedAt: null, stoppedReason: null, sizeKb: 0, state: "running" });
+    if (r.saved) continue;
+    out.push({ id, site: r.crawler.config.startUrl, urls: r.crawler.result.records.length, startedAt: r.crawler.result.startedAt, finishedAt: null, stoppedReason: null, sizeKb: 0, state: r.error ? "failed" : "running" });
   }
   for (const c of store.list()) out.push({ ...c, state: "finished" });
   return out.sort((x, y) => y.startedAt.localeCompare(x.startedAt));
@@ -288,7 +294,7 @@ export async function checkRendering(input: string, opts: { waitMs?: number; mar
       blocked: async (u) => { if (!u.startsWith(origin + "/")) return null; const v = isAllowed(robots, u, DEFAULT_CONFIG.robotsToken); return v.allowed ? null : v.rule ?? "Disallow"; },
     });
   } finally {
-    await renderer.close();
+    void renderer.close();
   }
   const raw = decodeBody(res.body, type);
   const rawP = parsePage(raw, url);
